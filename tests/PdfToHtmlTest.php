@@ -31,8 +31,8 @@ class PdfToHtmlTest extends TestCase {
   /**
    * Build a fixture PDF and register it for cleanup.
    */
-  protected function fixture(array $lines): string {
-    $path = PdfFixture::writeTempPdf($lines);
+  protected function fixture(array $lines, bool $encrypt = FALSE): string {
+    $path = PdfFixture::writeTempPdf($lines, $encrypt);
     $this->tempFiles[] = $path;
     return $path;
   }
@@ -55,6 +55,25 @@ class PdfToHtmlTest extends TestCase {
     ]);
 
     $this->assertStringContainsString('Hello World', $this->converter->extractText($path));
+  }
+
+  public function testExtractTextIgnoreEncryptionOption(): void {
+    $path = $this->fixture([
+      ['Encrypted body text', 12, 72, 720],
+    ], TRUE);
+
+    // Without the option, pdfparser rejects the /Encrypt-flagged file.
+    try {
+      $this->converter->extractText($path);
+      $this->fail('Expected the secured-PDF guard to throw.');
+    }
+    catch (\Exception $e) {
+      $this->assertStringContainsString('Secured pdf', $e->getMessage());
+    }
+
+    // With ignore_encryption the same file parses and returns its text.
+    $text = $this->converter->extractText($path, ['ignore_encryption' => TRUE]);
+    $this->assertStringContainsString('Encrypted body text', $text);
   }
 
   public function testExtractHtmlRendersParagraphs(): void {

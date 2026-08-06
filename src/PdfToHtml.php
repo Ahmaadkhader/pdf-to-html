@@ -60,19 +60,47 @@ class PdfToHtml {
    *
    * @param string $file_path
    *   The real filesystem path to the PDF.
+   * @param array $options
+   *   Extraction options:
+   *   - ignore_encryption: bool Parse PDFs that declare an /Encrypt entry but
+   *     are not password protected, instead of failing (default FALSE).
    *
    * @return string
    *   The extracted text.
    */
-  public function extractText(string $file_path): string {
+  public function extractText(string $file_path, array $options = []): string {
     if (!file_exists($file_path)) {
       return '';
     }
 
-    $parser = new Parser();
+    $parser = new Parser([], $this->buildConfig($options));
     $pdf = $parser->parseFile($file_path);
 
     return trim($pdf->getText());
+  }
+
+  /**
+   * Build a pdfparser config from extraction options.
+   *
+   * @param array $options
+   *   Extraction options:
+   *   - ignore_encryption: bool Skip pdfparser's "secured PDF" guard so files
+   *     that declare an /Encrypt entry but are not password protected can be
+   *     parsed. Note that pdfparser does not decrypt content, so genuinely
+   *     encrypted streams yield empty text rather than an exception.
+   *
+   * @return \Smalot\PdfParser\Config
+   *   The parser configuration.
+   */
+  protected function buildConfig(array $options = []): Config {
+    $config = new Config();
+    if (!empty($options['ignore_encryption'])) {
+      // setIgnoreEncryption() is the only public API pdfparser exposes to skip
+      // its "secured PDF" guard. Upstream marks it @deprecated as a temporary
+      // workaround with no replacement yet (smalot/pdfparser#653).
+      $config->setIgnoreEncryption(TRUE);
+    }
+    return $config;
   }
 
   /**
@@ -83,6 +111,8 @@ class PdfToHtml {
    * @param array $options
    *   Extraction options:
    *   - native_headings: bool Use native <h1>…<h6> tags (default FALSE).
+   *   - ignore_encryption: bool Parse PDFs that declare an /Encrypt entry but
+   *     are not password protected, instead of failing (default FALSE).
    *
    * @return string
    *   The generated HTML.
@@ -93,11 +123,11 @@ class PdfToHtml {
     }
 
     // Parse twice: once for getText() (default config), once for DataTm.
-    $text_parser = new Parser();
+    $text_parser = new Parser([], $this->buildConfig($options));
     $text_pdf = $text_parser->parseFile($file_path);
     $text_pages = $text_pdf->getPages();
 
-    $config = new Config();
+    $config = $this->buildConfig($options);
     $config->setDataTmFontInfoHasToBeIncluded(TRUE);
     $meta_parser = new Parser([], $config);
     $meta_pdf = $meta_parser->parseFile($file_path);
