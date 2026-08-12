@@ -17,11 +17,14 @@ class PdfFixture {
    *
    * @param array $lines
    *   Each entry: [text, fontSize, x, y].
+   * @param bool $encrypt
+   *   When TRUE, reference an /Encrypt entry in the trailer so the file trips
+   *   pdfparser's "secured PDF" guard (without actually encrypting content).
    *
    * @return string
    *   The raw PDF file contents.
    */
-  public static function build(array $lines): string {
+  public static function build(array $lines, bool $encrypt = FALSE): string {
     $stream = '';
     foreach ($lines as [$text, $size, $x, $y]) {
       $escaped = strtr($text, ['\\' => '\\\\', '(' => '\\(', ')' => '\\)']);
@@ -54,7 +57,8 @@ class PdfFixture {
     foreach ($offsets as $offset) {
       $pdf .= sprintf("%010d 00000 n \n", $offset);
     }
-    $pdf .= "trailer\n<< /Size " . $count . " /Root 1 0 R >>\n";
+    $encrypt_entry = $encrypt ? " /Encrypt " . $count . " 0 R" : '';
+    $pdf .= "trailer\n<< /Size " . $count . " /Root 1 0 R" . $encrypt_entry . " >>\n";
     $pdf .= "startxref\n" . $xref_pos . "\n%%EOF\n";
 
     return $pdf;
@@ -69,9 +73,9 @@ class PdfFixture {
    * @return string
    *   Path to the temporary PDF file.
    */
-  public static function writeTempPdf(array $lines): string {
+  public static function writeTempPdf(array $lines, bool $encrypt = FALSE): string {
     $path = tempnam(sys_get_temp_dir(), 'pdf2html_') . '.pdf';
-    file_put_contents($path, self::build($lines));
+    file_put_contents($path, self::build($lines, $encrypt));
     return $path;
   }
 
