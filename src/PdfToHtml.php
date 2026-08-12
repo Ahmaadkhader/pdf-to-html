@@ -2,6 +2,9 @@
 
 namespace Ahmaadkhader\PdfToHtml;
 
+use Ahmaadkhader\PdfToHtml\Crypt\DecryptingParser;
+use Ahmaadkhader\PdfToHtml\Crypt\EncryptionDictionary;
+use Ahmaadkhader\PdfToHtml\Crypt\StandardSecurityHandler;
 use Smalot\PdfParser\Config;
 use Smalot\PdfParser\Element\ElementArray;
 use Smalot\PdfParser\Element\ElementXRef;
@@ -62,8 +65,8 @@ class PdfToHtml {
    *   The real filesystem path to the PDF.
    * @param array $options
    *   Extraction options:
-   *   - ignore_encryption: bool Parse PDFs that declare an /Encrypt entry but
-   *     are not password protected, instead of failing (default FALSE).
+   *   - ignore_encryption: bool Skip the "secured PDF" check for a file that
+   *     could not be decrypted (default FALSE). See buildConfig().
    *
    * @return string
    *   The extracted text.
@@ -73,10 +76,76 @@ class PdfToHtml {
       return '';
     }
 
-    $parser = new Parser([], $this->buildConfig($options));
+    $parser = $this->createParser($file_path, $this->buildConfig($options));
     $pdf = $parser->parseFile($file_path);
 
     return trim($pdf->getText());
+  }
+
+  /**
+   * Build a parser suited to the file, decrypting it when that is possible.
+   *
+   * An encrypted PDF whose user password is empty (the usual "owner password
+   * only" case) can be read in full once its streams are decrypted, so it
+   * gets a parser that does that. Anything else falls back to the stock
+   * parser, where the secured-PDF check applies unless it was waived.
+   *
+   * @param string $file_path
+   *   The real filesystem path to the PDF.
+   * @param \Smalot\PdfParser\Config $config
+   *   The parser configuration.
+   *
+   * @return \Smalot\PdfParser\Parser
+   *   The parser to use for this file.
+   */
+  protected function createParser(string $file_path, Config $config): Parser {
+    return $this->createParserFromRaw((string) @file_get_contents($file_path), $config);
+  }
+
+  /**
+   * Build a parser from PDF bytes already in memory.
+   *
+   * Deciding how to parse means inspecting the file, and extractHtml() builds
+   * two parsers for the same document. Taking the bytes as an argument lets
+   * that path read the file once instead of once per parser.
+   *
+   * @param string $raw
+   *   The complete PDF file contents.
+   * @param \Smalot\PdfParser\Config $config
+   *   The parser configuration.
+   *
+   * @return \Smalot\PdfParser\Parser
+   *   The parser to use for this file.
+   */
+  protected function createParserFromRaw(string $raw, Config $config): Parser {
+    $dict = EncryptionDictionary::fromRawPdf($raw);
+
+    if ($dict !== NULL) {
+      $handler = StandardSecurityHandler::fromDictionary($dict);
+      if ($handler !== NULL) {
+        // The content can be read, so decrypt it as it is parsed.
+        return new DecryptingParser($handler, [], $config);
+      }
+
+      // A well-formed encryption dictionary that no empty password opens
+      // means the content really is locked. Leave the guard in place so the
+      // caller is told, rather than handing back an empty document that
+      // looks like a PDF with nothing in it.
+      return new Parser([], $config);
+    }
+
+    // No dictionary could be read. Waive the guard only where the encryption
+    // claim is demonstrably empty: either nothing declares /Encrypt, or the
+    // reference points at an object the file never defines, so there is no
+    // key material anywhere and nothing could have been encrypted. When the
+    // object does exist, the document may genuinely be encrypted in a way
+    // this library failed to parse, and handing back an empty page would
+    // hide that. Leave the guard in place and let it say so.
+    if (EncryptionDictionary::referenceState($raw) !== EncryptionDictionary::REFERENCE_PRESENT) {
+      $config->setIgnoreEncryption(TRUE);
+    }
+
+    return new Parser([], $config);
   }
 
   /**
@@ -84,10 +153,11 @@ class PdfToHtml {
    *
    * @param array $options
    *   Extraction options:
-   *   - ignore_encryption: bool Skip pdfparser's "secured PDF" guard so files
-   *     that declare an /Encrypt entry but are not password protected can be
-   *     parsed. Note that pdfparser does not decrypt content, so genuinely
-   *     encrypted streams yield empty text rather than an exception.
+   *   - ignore_encryption: bool Skip pdfparser's "secured PDF" guard. This
+   *     is only a fallback for files this library cannot decrypt, such as
+   *     ones needing a real user password: skipping the guard does not
+   *     decrypt anything, so those files still yield no text. Files with an
+   *     empty user password are decrypted automatically and need no option.
    *
    * @return \Smalot\PdfParser\Config
    *   The parser configuration.
@@ -95,8 +165,8 @@ class PdfToHtml {
   protected function buildConfig(array $options = []): Config {
     $config = new Config();
     if (!empty($options['ignore_encryption'])) {
-      // setIgnoreEncryption() is the only public API pdfparser exposes to skip
-      // its "secured PDF" guard. Upstream marks it @deprecated as a temporary
+      // setIgnoreEncryption() is the only public API pdfparser exposes to
+      // skip its guard. Upstream marks it @deprecated as a temporary
       // workaround with no replacement yet (smalot/pdfparser#653).
       $config->setIgnoreEncryption(TRUE);
     }
@@ -111,8 +181,8 @@ class PdfToHtml {
    * @param array $options
    *   Extraction options:
    *   - native_headings: bool Use native <h1>…<h6> tags (default FALSE).
-   *   - ignore_encryption: bool Parse PDFs that declare an /Encrypt entry but
-   *     are not password protected, instead of failing (default FALSE).
+   *   - ignore_encryption: bool Skip the "secured PDF" check for a file that
+   *     could not be decrypted (default FALSE). See buildConfig().
    *
    * @return string
    *   The generated HTML.
@@ -123,13 +193,17 @@ class PdfToHtml {
     }
 
     // Parse twice: once for getText() (default config), once for DataTm.
-    $text_parser = new Parser([], $this->buildConfig($options));
+    // Both passes read the same file, so both need the same treatment for
+    // encryption; the bytes are read once and shared between them.
+    $raw = (string) @file_get_contents($file_path);
+
+    $text_parser = $this->createParserFromRaw($raw, $this->buildConfig($options));
     $text_pdf = $text_parser->parseFile($file_path);
     $text_pages = $text_pdf->getPages();
 
     $config = $this->buildConfig($options);
     $config->setDataTmFontInfoHasToBeIncluded(TRUE);
-    $meta_parser = new Parser([], $config);
+    $meta_parser = $this->createParserFromRaw($raw, $config);
     $meta_pdf = $meta_parser->parseFile($file_path);
     $meta_pages = $meta_pdf->getPages();
 
